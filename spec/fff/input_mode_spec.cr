@@ -276,6 +276,65 @@ describe FFF::InputMode do
       end
     end
 
+    # Security: rename targets must be bare names — traversal via "../x",
+    # subdirectory paths ("a/b", "a\\b") and the "." / ".." entries are all
+    # rejected and the filesystem must be left untouched.
+    ["../x", "a/b", "a\\b", "..", "."].each do |bad_name|
+      it "rejects rename target #{bad_name.inspect} and leaves filesystem unchanged" do
+        temp_dir = SpecHelper.create_temp_dir("rename_guard_test")
+        begin
+          old_path = File.join(temp_dir, "old_file.txt")
+          File.write(old_path, "content")
+
+          term = FFF::Terminal.new
+          input_mode = FFF::InputMode.new(term)
+          input_mode.start_rename("old_file.txt")
+
+          "old_file.txt".size.times { input_mode.handle_key("\b") }
+          bad_name.each_char { |c| input_mode.handle_key(c.to_s) }
+
+          result = input_mode.apply_rename(old_path)
+          result.should eq("Invalid filename: #{bad_name}")
+
+          # Source untouched; nothing was created outside the directory.
+          File.exists?(old_path).should be_true
+          File.read(old_path).should eq("content")
+          File.exists?(File.join(File.dirname(temp_dir), File.basename(bad_name))).should be_false
+        ensure
+          SpecHelper.cleanup_temp_dir(temp_dir)
+        end
+      end
+    end
+
+    it "still renames normally after a rejected traversal attempt" do
+      temp_dir = SpecHelper.create_temp_dir("rename_after_guard_test")
+      begin
+        old_path = File.join(temp_dir, "old_file.txt")
+        new_path = File.join(temp_dir, "renamed_ok.txt")
+        File.write(old_path, "content")
+
+        term = FFF::Terminal.new
+        input_mode = FFF::InputMode.new(term)
+        input_mode.start_rename("old_file.txt")
+
+        # First attempt a traversal name — must be rejected…
+        "old_file.txt".size.times { input_mode.handle_key("\b") }
+        "../x".each_char { |c| input_mode.handle_key(c.to_s) }
+        input_mode.apply_rename(old_path).should eq("Invalid filename: ../x")
+
+        # …then a normal rename in the same session must still work.
+        "../x".size.times { input_mode.handle_key("\b") }
+        "renamed_ok.txt".each_char { |c| input_mode.handle_key(c.to_s) }
+
+        result = input_mode.apply_rename(old_path)
+        result.should be_nil
+        File.exists?(old_path).should be_false
+        File.exists?(new_path).should be_true
+      ensure
+        SpecHelper.cleanup_temp_dir(temp_dir)
+      end
+    end
+
     it "returns error message when FileUtils.mv raises" do
       temp_dir = SpecHelper.create_temp_dir("rename_error_test")
       begin

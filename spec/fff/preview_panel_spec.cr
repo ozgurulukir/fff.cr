@@ -215,4 +215,26 @@ describe FFF::PreviewPanel do
       end
     end
   end
+
+  describe "#draw text-line cache" do
+    it "bounds the text-lines cache with LRU eviction" do
+      panel = FFF::PreviewPanel.new
+      theme = FFF::Theme.new
+      cap = FFF::PreviewPanel::MAX_CACHED_FILES
+      files = Array.new(cap + 4) do |i|
+        SpecHelper.create_temp_file(Dir.tempdir, "preview_lru_#{i}_#{Random::Secure.hex(4)}.txt", "line #{i}\nsecond line\n")
+      end
+
+      begin
+        files.each { |f| panel.draw(100, 24, f, theme, 0, 24) }
+        panel.cached_file_lines_size.should eq(cap)
+
+        # Re-drawing the most recent file must be an LRU hit, not growth.
+        panel.draw(100, 24, files.last, theme, 0, 24)
+        panel.cached_file_lines_size.should eq(cap)
+      ensure
+        files.each { |f| SpecHelper.cleanup_temp_file(f) }
+      end
+    end
+  end
 end

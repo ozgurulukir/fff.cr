@@ -18,13 +18,43 @@ module FFF
     @cached_entries : Array(String)
     @cached_is_dir : Hash(String, Bool)
     @cached_file_lines : Hash(String, Array(String))
+    @cached_file_order : Array(String)
     @preview_width_config : String?
+
+    # LRU cap for previewed text files: without it every previewed file keeps
+    # ~terminal-height lines in memory for the whole process lifetime.
+    MAX_CACHED_FILES = 16
 
     def initialize(@preview_width_config : String? = nil)
       @cached_path = ""
       @cached_entries = [] of String
       @cached_is_dir = Hash(String, Bool).new
       @cached_file_lines = Hash(String, Array(String)).new
+      @cached_file_order = [] of String
+    end
+
+    # Number of files currently held in the text-lines cache (for tests/monitoring).
+    def cached_file_lines_size : Int32
+      @cached_file_lines.size
+    end
+
+    # LRU-style access to cached text lines: most recently used path moves to
+    # the end of @cached_file_order; the oldest entry is evicted past the cap.
+    private def cached_lines_for(path : String, max_lines : Int32) : Array(String)
+      if lines = @cached_file_lines[path]?
+        @cached_file_order.delete(path)
+        @cached_file_order << path
+        return lines
+      end
+
+      lines = read_file_lines(path, max_lines - 2)
+      @cached_file_lines[path] = lines
+      @cached_file_order << path
+      while @cached_file_order.size > MAX_CACHED_FILES
+        oldest = @cached_file_order.shift
+        @cached_file_lines.delete(oldest)
+      end
+      lines
     end
 
     # Calculate panel width. Returns 0 if terminal is too narrow.
@@ -88,14 +118,16 @@ module FFF
       start_col = term_width - pw
       divider_col = start_col - 1
 
-      if path != @cached_path
-        @cached_file_lines.clear
-        @cached_path = ""
-        # Clear previous content area to avoid remnants
-        (start_row + 1..end_row).each do |row|
-          print "\e[#{row};#{start_col + 1}H"
-          print "\e[K"
-        end
+      # The text-lines cache is intentionally NOT cleared here: it is
+      # LRU-bounded (MAX_CACHED_FILES) and persists across draws so repeated
+      # previews don't re-read the file from disk every frame (same accepted
+      # staleness tradeoff as the renderer's @color_cache). The content-area
+      # wipe below ran on every draw before as well — the old code reset
+      # @cached_path to "" so its path != @cached_path guard always fired,
+      # which also made the ||= line-cache lookup a guaranteed miss.
+      (start_row + 1..end_row).each do |row|
+        print "\e[#{row};#{start_col + 1}H"
+        print "\e[K"
       end
 
       # Draw vertical divider
@@ -205,7 +237,7 @@ module FFF
                                     start_row : Int32, end_row : Int32,
                                     start_col : Int32, width : Int32,
                                     max_lines : Int32)
-      lines = @cached_file_lines[path] ||= read_file_lines(path, max_lines - 2)
+      lines = cached_lines_for(path, max_lines)
       line_idx = 0
       visible_width = {width - 1, 1}.max
 
@@ -215,9 +247,6 @@ module FFF
         print "\e[#{row};#{start_col + 1}H"
         print "\e[K"
         visible = line.size > visible_width - 1 ? " #{line[0...visible_width - 1]}" : " #{line}"
-        if visible.size > visible_width
-          visible = visible[0...visible_width]
-        end
         padding = visible_width - visible.size
         padding = 0 if padding < 0
         print Theme.fg(visible, theme.dim)

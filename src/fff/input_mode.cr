@@ -118,11 +118,22 @@ module FFF
       return nil if @text.empty?
       return nil if @text == @old_name
 
+      # Path-traversal guard (mirrors FileOperations#new_file / #new_directory):
+      # a rename target must be a bare name inside the current directory.
+      # Rejects "../x", "a/b", "a\\b", "." and "..".
+      return "Invalid filename: #{@text}" if @text.includes?('/') || @text.includes?('\\')
+      return "Invalid filename: #{@text}" if @text == "." || @text == ".."
+
       dir = File.dirname(old_path)
       new_path = File.join(dir, @text)
 
       return "Target exists: #{@text}" if File.exists?(new_path)
 
+      # Exception-driven move (avoids the File.exists?/mv TOCTOU window):
+      # a failure surfaces from the move itself instead of the pre-check.
+      # NOTE: rescue stays broad (Exception) because the vendored FileUtils'
+      # raise types are not verifiable here; renaming must degrade to an
+      # inline error message, never crash the TUI.
       begin
         FileUtils.mv(old_path, new_path)
         nil

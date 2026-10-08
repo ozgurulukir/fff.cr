@@ -10,6 +10,9 @@ module FFF
     @term : Terminal
     @config : Config
     @color_cache : Hash(String, RGB)
+    @format_cache : Hash(String, {String, String, Int32})
+    @count_cache_key : UInt64
+    @count_cache : {Int32, Int32}
     @prev_path : String
     @preview_panel : PreviewPanel
 
@@ -28,6 +31,14 @@ module FFF
       @color_cache = Hash(String, RGB).new
       @prev_path = ""
       @preview_panel = PreviewPanel.new(@config.preview_width)
+      # Per-path formatting cache: path -> {display_name, uncolored column
+      # text, column raw width}. Mirrors @color_cache: cleared when the
+      # directory changes (accepted staleness tradeoff — stat values are
+      # re-read from stat_cache/lstat_cache on directory change).
+      @format_cache = Hash(String, {String, String, Int32}).new
+      # Memoization for count_folders_and_files, keyed on list object identity.
+      @count_cache_key = 0_u64
+      @count_cache = {0, 0}
     end
 
     def redraw(state : DrawState)
@@ -36,6 +47,8 @@ module FFF
 
       if state.current_dir != @prev_path
         @color_cache.clear
+        @format_cache.clear
+        @count_cache_key = 0_u64
         @prev_path = state.current_dir
       end
 
@@ -179,7 +192,15 @@ module FFF
       {right, right.size}
     end
 
+    # Memoized per frame sequence: keyed on the list object identity, so it
+    # recomputes only when a new directory listing object arrives (the key is
+    # also reset on directory change in redraw).
     private def count_folders_and_files(list : Array(String), cache : Hash(String, File::Info)) : {Int32, Int32}
+      key = list.object_id
+      if key == @count_cache_key
+        return @count_cache
+      end
+
       folders = 0
       files = 0
       list.each do |path|
@@ -193,7 +214,11 @@ module FFF
           files += 1
         end
       end
-      {folders, files}
+      result = {folders, files}
+
+      @count_cache_key = key
+      @count_cache = result
+      result
     end
 
     private def build_breadcrumb(segments : Array(String), theme : Theme) : {String, Int32}
@@ -413,7 +438,18 @@ module FFF
       info = state.stat_cache[path]?
       color = get_file_color(path, linfo, info, theme)
 
-      display_name = build_display_name(path, info, linfo)
+      # Per-row formatting (display name + size/date column) is memoized in
+      # @format_cache (cleared on directory change, like @color_cache); only
+      # the cheap colorization runs per frame.
+      fmt = @format_cache[path]?
+      unless fmt
+        display_name = build_display_name(path, info, linfo)
+        raw_col, raw_len = @config.show_columns ? format_column_raw(info) : {"", 0}
+        fmt = {display_name, raw_col, raw_len}
+        @format_cache[path] = fmt
+      end
+      display_name = fmt[0]
+      col_raw_len = fmt[2]
 
       # Cut items shown dimmed
       in_clipboard = state.clipboard_mode == :cut && state.clipboard_items.includes?(path)
@@ -424,9 +460,8 @@ module FFF
 
       # Right-side column (size/date)
       col_text = ""
-      col_raw_len = 0
       if @config.show_columns
-        col_text, col_raw_len = format_column(info, theme, bg_color)
+        col_text = format_column_colored(fmt[1], theme, bg_color)
       end
 
       content_start = bookmark_bar_row + 1
@@ -485,28 +520,36 @@ module FFF
       print "\e[K"
     end
 
-    private def format_column(info : File::Info?, theme : Theme, bg_color : RGB? = nil) : {String, Int32}
+    # Raw (uncolored) size/date column text + its width, per column_mode.
+    # The expensive parts (FormatUtils.human_size / format_time) live here so
+    # the result can be memoized per path in @format_cache; only the cheap
+    # colorization (format_column_colored) runs per frame.
+    private def format_column_raw(info : File::Info?) : {String, Int32}
       return {"", 0} unless info
 
       case @config.column_mode
-      when :size
-        size_str = info.directory? ? "    —" : FormatUtils.human_size(info.size).rjust(5)
-        str = " #{size_str} "
-        {bg_color ? Theme.fg_bg(str, theme.dim, bg_color) : Theme.fg(str, theme.dim), 7}
       when :date
         date_str = FormatUtils.format_time(info.modification_time)
         str = " #{date_str} "
-        {bg_color ? Theme.fg_bg(str, theme.dim, bg_color) : Theme.fg(str, theme.dim), 8}
+        {str, 8}
       when :both
         size_str = info.directory? ? "   —" : FormatUtils.human_size(info.size).rjust(4)
         date_str = FormatUtils.format_time(info.modification_time)
         str = " #{size_str}  #{date_str} "
-        {bg_color ? Theme.fg_bg(str, theme.dim, bg_color) : Theme.fg(str, theme.dim), 14}
+        {str, 14}
       else
         size_str = info.directory? ? "    —" : FormatUtils.human_size(info.size).rjust(5)
         str = " #{size_str} "
-        {bg_color ? Theme.fg_bg(str, theme.dim, bg_color) : Theme.fg(str, theme.dim), 7}
+        {str, 7}
       end
+    end
+
+    # Colorize a previously-computed raw column string for the current
+    # background. Returns "" for empty input to preserve the caller's
+    # col_text.empty? print guard.
+    private def format_column_colored(raw : String, theme : Theme, bg_color : RGB?) : String
+      return "" if raw.empty?
+      bg_color ? Theme.fg_bg(raw, theme.dim, bg_color) : Theme.fg(raw, theme.dim)
     end
 
     private def draw_fuzzy_name(name : String, query : String, base_color : RGB, theme : Theme, bg_color : RGB? = nil)
@@ -740,7 +783,10 @@ module FFF
 
       @color_cache[path] = color
       color
-    rescue
+    rescue e : IO::Error | KeyError
+      # Expected failures only (File::Error is an IO::Error subclass; hash
+      # lookup accidents). Unexpected bugs now propagate instead of silently
+      # degrading every row to theme.fg.
       theme.fg
     end
   end

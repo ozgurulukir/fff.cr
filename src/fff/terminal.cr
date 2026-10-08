@@ -80,7 +80,9 @@ module FFF
 
     def read_keypress : String?
       @reader.read_keypress(raw: false) # raw: false = actually use raw mode in term-reader
-    rescue
+    rescue e : IO::Error | File::Error
+      # Dead TTY/closed descriptor — a nil keypress ends the event loop.
+      # Other exception types propagate instead of being silently swallowed.
       nil
     end
 
@@ -99,7 +101,11 @@ module FFF
       STDOUT.flush
 
       loop do
-        key = @reader.read_keypress(raw: false) rescue nil
+        key = begin
+          @reader.read_keypress(raw: false)
+        rescue e : IO::Error | File::Error
+          nil
+        end
         case key
         when "y", "Y"
           move_to(row, col)
@@ -127,7 +133,11 @@ module FFF
       draw_prompt(row, col, message, text, cursor)
 
       loop do
-        key = @reader.read_keypress(raw: false) rescue nil
+        key = begin
+          @reader.read_keypress(raw: false)
+        rescue e : IO::Error | File::Error
+          nil
+        end
 
         case key
         when "\e", "escape", nil

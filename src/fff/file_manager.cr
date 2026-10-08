@@ -84,6 +84,10 @@ module FFF
     @search_original_page_offset : Int32
     @search_navigated : Bool
 
+    # Set from the WINCH signal handler; consumed on the next event-loop
+    # iteration so resize handling never runs from interrupt context.
+    @resize_requested : Bool = false
+
     def initialize(@config : Config, start_dir : String, @picker_mode = false, term : Terminal? = nil)
       @term = term || Terminal.new
       @dir_manager = DirectoryManager.new(start_dir)
@@ -189,7 +193,9 @@ module FFF
         Signal::INT.trap { quit }
         Signal::TERM.trap { quit }
         Signal::QUIT.trap { quit }
-        Signal::WINCH.trap { handle_resize }
+        # Don't draw from interrupt context (would tear mid-write with the
+        # main loop's output) — just flag it; the event loop redraws.
+        Signal::WINCH.trap { @resize_requested = true }
       {% end %}
 
       ENV["FFF_LEVEL"] = @fff_level.to_s
@@ -335,6 +341,14 @@ module FFF
 
     def event_loop
       while @running
+        # WINCH is handled here (not in the trap) to avoid drawing from
+        # interrupt context. handle_resize does a full redraw itself.
+        if @resize_requested
+          @resize_requested = false
+          handle_resize
+          next
+        end
+
         redraw
 
         key = @term.read_keypress
@@ -552,7 +566,10 @@ module FFF
 
     def open_with_opener(path : String)
       {% if flag?(:windows) %}
-        with_tui_restored { Process.run("cmd.exe", ["/c", "start", "", path], input: STDIN, output: STDOUT, error: STDERR) }
+        # explorer.exe receives the path as a single argv element (no shell
+        # re-parsing), so metacharacters in filenames cannot inject commands.
+        # Note: cmd.exe /c start re-parses the command line and is unsafe here.
+        with_tui_restored { Process.run("explorer.exe", [path], input: STDIN, output: STDOUT, error: STDERR) }
       {% else %}
         opener = @config.opener.split
         with_tui_restored { Process.run(opener[0], opener[1...] + ["--", path], input: STDIN, output: STDOUT, error: STDERR) }
@@ -570,17 +587,41 @@ module FFF
       @running = false
     end
 
+    # Best-effort restrictive mode for the cache file (POSIX only — Windows
+    # has no meaningful chmod); a failure must never break exit.
+    private def restrict_cache_file_perms(path : String)
+      {% unless flag?(:windows) %}
+        File.chmod(path, File::Permissions.new(0o600))
+      {% end %}
+    rescue
+      nil
+    end
+
+    private def write_exit_cache_file(content : String)
+      cache_dir = File.join(FFF::HOME, ".cache", "fff")
+      FileUtils.mkdir_p(cache_dir)
+
+      last_file = File.join(cache_dir, "opened_file")
+      File.write(last_file, content)
+      restrict_cache_file_perms(last_file)
+    rescue e : IO::Error | File::Error
+      # Exit must not fail because the cache file is unwritable.
+      nil
+    end
+
     def save_cd_on_exit
-      last_file = File.join(FFF::HOME, ".cache", "fff", "opened_file")
-      File.write(last_file, @dir_manager.current_dir)
+      # Expand so a shell wrapper `cd "$(cat ...)"` always lands on an
+      # absolute, unambiguous path.
+      write_exit_cache_file(File.expand_path(@dir_manager.current_dir))
     end
 
     def write_picker_file
       return if @dir_manager.list.empty?
       return if @scroll >= @dir_manager.list.size
 
-      last_file = File.join(FFF::HOME, ".cache", "fff", "opened_file")
-      File.write(last_file, @dir_manager.list[@scroll])
+      # Write the absolute path, not the bare (possibly relative) filename —
+      # the picker consumer cd's/writes into this path from any cwd.
+      write_exit_cache_file(File.expand_path(@dir_manager.list[@scroll]))
     end
 
     def toggle_help
