@@ -1,38 +1,38 @@
-.TH FFF-CR 1 "2026-06-06" "0.2.0" "User Commands"
+.TH FFF-CR 1 "2026-11-29" "0.3.3" "User Commands"
 .SH NAME
 fff-cr \- Fucking Fast File Manager (Crystal port)
 .SH SYNOPSIS
 .B fff-cr
-[\fIDIRECTORY\fR]
+[\fIOPTIONS\fR] [\fIDIRECTORY\fR]
 .SH DESCRIPTION
-fff is a blazingly fast terminal file manager written in Crystal. It provides a keyboard-driven interface for navigating and managing files with minimal overhead.
+fff-cr is a fast, keyboard-driven terminal file manager written in Crystal. It provides a flicker-free TUI with truecolor themes, optional Nerd Font icons, split-pane previews, navigable fuzzy/content/recursive search, and safe subprocess execution.
 .SH OPTIONS
 .TP
 .B DIRECTORY
-Start fff in the specified directory instead of the current working directory.
+Start fff-cr in the specified directory instead of the current working directory.
 .TP
 .B \-p
-Run as a file picker (writes selected file path to ~/.cache/fff/opened_file).
+Run as a file picker (writes the absolute path of the selected entry on exit to ~/.cache/fff/opened_file).
 .TP
 .B \-h, \-\-help
-Display help information.
+Display help information and exit.
 .TP
-.B \-v, \-\-version
-Display version information.
+.B \-\-version
+Display version information and exit.
 .SH KEYBINDINGS
-All keybindings are configurable via FFF_KEY_* environment variables. Defaults listed below.
+Most keybindings are configurable via FFF_KEY_* environment variables or ~/.config/fff/config.json. Defaults are listed below.
 .SS Navigation
 .TP
-.B j, \fB↓\fR
+.B j, \(da
 Scroll down
 .TP
-.B k, \fB↑\fR
+.B k, \(ua
 Scroll up
 .TP
-.B h, \fB←\fR
+.B h, \(<-
 Go to parent directory
 .TP
-.B l, \fB→\fR
+.B l, \(->
 Enter directory / open file
 .TP
 .B g
@@ -54,7 +54,7 @@ Go to previous directory
 Go to home directory
 .TP
 .B :
-Go to directory (type path)
+Go to directory (inline path prompt)
 .TP
 .B t
 Go to trash directory
@@ -67,10 +67,10 @@ Toggle hidden files visibility
 .SS File Operations
 .TP
 .B SPACE
-Mark / unmark file
+Mark / unmark file and advance cursor
 .TP
 .B m
-Mark all files
+Mark all files (or clear all marks)
 .TP
 .B y
 Yank (copy) marked files to clipboard
@@ -85,11 +85,11 @@ Paste files from clipboard to current directory
 Delete marked files (move to trash)
 .TP
 .B S
-Create symbolic link
+Create symbolic link (<name>.lnk)
 .SS File Management
 .TP
 .B r
-Rename file under cursor
+Rename file under cursor inline
 .TP
 .B b
 Bulk rename marked files (opens $EDITOR)
@@ -101,20 +101,23 @@ Create new directory
 Create new file
 .TP
 .B x
-Show file attributes (permissions, size, mtime)
+Show file attributes (type, size, permissions, mtime)
 .TP
 .B X
-Toggle executable permission
+Toggle executable permission (POSIX)
 .SS Preview & Search
 .TP
 .B i
 Preview file content (bat -> less -> builtin)
 .TP
 .B /
-Search files (navigable fuzzy search)
+Enter search mode (fuzzy filename matching as you type)
 .TP
 .B !\fIquery\fR
-Content search via ripgrep (prefix with ! in search mode)
+Content search via ripgrep (prefix with ! in search mode; press Enter to run)
+.TP
+.B >\fIquery\fR
+Recursive tree search (prefix with > in search mode, depth 5, max 200 results; press Enter to run)
 .SS Miscellaneous
 .TP
 .B s
@@ -129,43 +132,73 @@ Reverse sort order
 .B 1-9
 Jump to favorite directory
 .TP
+.B ?
+Toggle help overlay
+.TP
+.B ESC
+Clear active search filter and marks
+.TP
 .B q
-Quit fff
+Quit fff-cr
 .SH CONFIGURATION
-fff reads configuration from environment variables and ~/.config/fff/config.json.
-Environment variables take precedence over JSON.
+fff-cr reads configuration from environment variables first, then falls back to ~/.config/fff/config.json.
 .SS Core Options
 .TP
 .B EDITOR
-Text editor for bulk rename (default: vi)
+Text editor for text files and bulk rename (default: vi on POSIX, notepad on Windows)
 .TP
 .B FFF_OPENER
-File opener command (default: xdg-open on Linux, open on macOS)
+File opener command (default: xdg-open on Linux, open on macOS, explorer on Windows)
 .TP
 .B FFF_TRASH
 Trash directory path (default: ~/.local/share/fff/trash)
 .TP
+.B FFF_HIDDEN
+Show hidden dotfiles on startup when set to 1
+.TP
 .B FFF_CD_ON_EXIT
-Enable saving current directory on exit (0 or 1)
+Save current directory on exit when set to 1
 .TP
 .B FFF_CD_FILE
-Path to the cd-on-exit helper file (default: ~/.cache/fff/.fff_d)
+CD-on-exit path setting in Config (default: ~/.cache/fff/.fff_d; note FileManager currently writes exit paths to ~/.cache/fff/opened_file)
+.TP
+.B FFF_DEBUG
+Print exception backtraces to stderr when set to 1
+.TP
+.B FFF_LEVEL
+Nested subshell depth counter exported when spawning a shell
+.SS UI & Preview Options
+.TP
+.B FFF_THEME
+Theme name: default, catppuccin-mocha, gruvbox-dark, nord, or dracula
+.TP
+.B FFF_ICONS
+Enable Nerd Font icons when set to 1
+.TP
+.B FFF_COLUMNS
+Show size/date columns (set to 0 to hide; enabled by default)
+.TP
+.B FFF_COLUMN_MODE
+Column mode: size (default), date, or both
+.TP
+.B FFF_PREVIEW
+Enable split-pane preview side-panel when terminal width >= 80 (set to 1 to enable)
+.TP
+.B FFF_PREVIEW_WIDTH
+Preview panel width as percentage (e.g. 40%) or columns (e.g. 30); default 40% capped at 50 columns
 .SS Favorite Directories
 .TP
 .B FFF_FAV1 \- FFF_FAV9
 Favorite directories accessible via keys 1-9
-.SS Key Bindings (all optional, defaults shown)
-All keys can be rebound via FFF_KEY_<ACTION>.
+.SS Key Bindings
+All configurable keys can be rebound via FFF_KEY_<ACTION>.
 .TP
 Available actions:
-UP, DOWN, ENTER, QUIT, SEARCH, PARENT, MARK, MARK_ALL, COPY, MOVE, PASTE, DELETE, NEW_DIR, MKFILE, RENAME, BULK_RENAME, PREVIEW, SHELL, HIDDEN, HOME, PREVIOUS, REFRESH, ATTRIBUTES, EXECUTABLE, GO_DIR, GO_TRASH, SYMLINK, TOP, BOTTOM, PAGE_UP, PAGE_DOWN.
+UP, DOWN, ENTER, QUIT, SEARCH, PARENT, MARK, MARK_ALL, COPY, MOVE, PASTE, DELETE, NEW_DIR, MKFILE, RENAME, BULK_RENAME, PREVIEW, SHELL, HIDDEN, HOME, PREVIOUS, REFRESH, ATTRIBUTES, EXECUTABLE, GO_DIR, GO_TRASH, SYMLINK, TOP, BOTTOM, PAGE_UP, PAGE_DOWN, HELP.
 .SH FILES
 .TP
-.I ~/.cache/fff/.fff_d
-CD on exit helper file
-.TP
 .I ~/.cache/fff/opened_file
-Picker mode output (written with -p flag)
+Picker mode and exit directory output file (written with 0600 permissions on POSIX)
 .TP
 .I ~/.local/share/fff/trash/
 Default trash directory
@@ -174,17 +207,17 @@ Default trash directory
 JSON configuration file
 .SH EXAMPLES
 .TP
-Start fff in the current directory:
-.B fff
+Start fff-cr in the current directory:
+.B fff-cr
 .TP
-Start fff in a specific directory:
-.B fff /home/user/documents
+Start fff-cr in a specific directory:
+.B fff-cr /home/user/documents
 .TP
-Use as file picker in vim:
-.B fff \-p
+Use as file picker:
+.B fff-cr \-p
 .TP
-Configure custom trash directory:
-.B export FFF_TRASH="$HOME/.local/share/fff/trash"
+Configure custom trash directory and theme:
+.B export FFF_TRASH="$HOME/.local/share/fff/trash" FFF_THEME="catppuccin-mocha"
 .SH BUGS
 Report bugs at: https://github.com/ozgurulukir/fff/issues
 .SH AUTHORS

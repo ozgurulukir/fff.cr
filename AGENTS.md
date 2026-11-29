@@ -7,8 +7,9 @@
 - **Language**: Crystal 1.20.1
 - **Source**: Multiple files in `src/fff/`
 - **Version**: 0.3.3
-- **Tests**: 298 examples (246 unit + 52 integration), 0 failures
+- **Tests**: 319 examples across 16 unit spec files (`spec/fff/`) + 4 integration spec files (`spec/integration/`)
 - **Build**: `make build` or `crystal build src/fff.cr --release -o bin/fff-cr`
+- **Docs**: `README.md`, `man/fff-cr.1`, and `docs/` (`docs/index.md` + Diátaxis guides + `docs/decisions/`)
 
 ## Architecture
 
@@ -18,7 +19,7 @@ src/fff/
   config.cr         # Environment variable & LS_COLORS configuration, UI preference management
   directory_manager.cr# Directory reader, sorting mechanisms, and state manager
   draw_state.cr     # DrawState struct — bundles 30 render params into one object
-  file_manager.cr   # Core coordinator: event loop, hash-table key dispatch (~610 lines)
+  file_manager.cr   # Core coordinator: event loop, hash-table key dispatch (~660 lines)
   file_op_handlers.cr# Extracted file operation methods (included by FileManager)
   file_operations.cr# Specialized file/directory creation and operations with callback blocks
   file_service.cr   # Low-level filesystem helpers with writability checks
@@ -54,9 +55,11 @@ State is managed within the `FileManager` instance, with `Config` and `Terminal`
 
 ## Security
 
-All external command execution uses `Process.run` with explicit argv arrays — no shell interpolation. Backtick and `system()` calls were eliminated (including `default_opener`'s backtick for `uname` in Phase 8). Commands affected: ripgrep (`rg`), `file --mime-type`, `uname`, shell spawn, editor/open invocations, bulk rename, `bat`, `less`.
+All external command execution uses `Process.run` (or `Process.new`) with explicit argv arrays — no shell interpolation. Backtick and `system()` calls were eliminated (including `default_opener`'s backtick for `uname` in Phase 8). `$EDITOR` commands are parsed with `FFF.split_shell_words` without invoking a shell or expanding variables. Commands affected: ripgrep (`rg`), `file --mime-type`, `git`, `uname`, shell spawn, editor/open invocations, bulk rename, `bat`, `less`.
 
-**Argument injection prevention**: All `Process.run` calls that accept user-supplied file paths pass `--` as the last argument before the path. This prevents filenames starting with `-` from being interpreted as command flags (e.g., a file named `--help` would not trigger `rg`'s help). Affected commands: `rg`, `file`, editor spawn, opener, `bat`, `less`.
+**Argument injection prevention**: All `Process.run` calls that accept user-supplied file paths pass `--` as the last argument before the path. This prevents filenames starting with `-` from being interpreted as command flags (e.g., a file named `--help` would not trigger `rg`'s help). Affected commands: `rg`, `file`, editor spawn, POSIX opener, `bat`, `less`. On Windows, `open_with_opener` runs `explorer.exe` directly with `[path]` (avoiding `cmd.exe /c start` command-line re-parsing).
+
+**Path & cache file safety**: `FileOperations#new_file` and `#new_directory` reject `/` and `\`. `InputMode#apply_rename` rejects `/`, `\`, `.`, and `..`. `FileManager#write_exit_cache_file` sets `0o600` permissions on `~/.cache/fff/opened_file` on POSIX.
 
 ## Dependencies (crystal-term shards)
 
@@ -163,7 +166,8 @@ In search and rename modes:
 - **Normal Mode ESC**: Pressing `ESC` in normal mode clears active search filters and marks, restoring the full directory list while keeping the cursor focused on the current item.
 - **Cursor Editing**: Both search and rename modes support `←`/`→` cursor movement, `Home`/`End`, `Backspace`/`Delete`, and insert-at-cursor typing.
 - **Incremental & State Redraws**: Uses dynamic `@force_full_redraw` to force clean clears only when transitioning into or out of search/rename modes. Normal state changes redraw incrementally to eliminate TUI flickering.
-- **Color Caching**: Results cached by file path, cleared on directory change to prevent unbounded growth.
+- **Color & Format Caching**: `@color_cache`, `@format_cache`, and `@count_cache` in `UIRenderer` are cleared on directory change to prevent unbounded growth.
+- **Resize Handling**: On POSIX, `Signal::WINCH` sets `@resize_requested = true` and `event_loop` handles `handle_resize` between frames instead of drawing from interrupt context.
 - **Scroll Region**: `\e[1;{max_items}r` keeps status line fixed.
 - **Page Scroll**: `PgUp`/`PgDn` (`\e[5~`/`\e[6~`) scroll by one screenful. Configurable via `FFF_KEY_PAGE_UP`/`FFF_KEY_PAGE_DOWN`.
 - **Arrow Key Safety**: Safe fallback lookup (`@config.key_bindings[key]? || key`) protects against unrecognized raw escape sequences raising `KeyError` crashes.
@@ -191,8 +195,8 @@ The `IconProvider` translates extension matching (e.g. `.cr`, `.json`, `.md`) an
 If terminal width is sufficient (>= 80 columns) and `FFF_PREVIEW=1` is configured, `UIRenderer` splits the screen.
 
 - Left half displays the standard navigable file listing.
-- Right half displays the `PreviewPanel`. It renders directory statistics (total items, files, folders, writability status) or the preview contents of the highlighted file (first 40 lines).
-- **Configurable width**: `FFF_PREVIEW_WIDTH` env var or `preview_width` JSON property. Format: `"40%"` → ratio of terminal width, `"30"` → absolute columns, `nil` → default 40% (`PANEL_RATIO = 0.4`). Capped at `MAX_PANEL_W = 50` columns regardless of mode. When previewing switches files, the content area is cleared to prevent remnant text from the previous file.
+- Right half displays the `PreviewPanel`. It renders sorted directory entries (up to 50) or the file metadata and text lines of the highlighted file (`max_lines - 2` lines for 33 recognized text extensions, backed by a `MAX_CACHED_FILES = 16` LRU cache).
+- **Configurable width**: `FFF_PREVIEW_WIDTH` env var or `preview_width` JSON property. Format: `"40%"` → ratio of terminal width, `"30"` → absolute columns, `nil` → default 40% (`PANEL_RATIO = 0.4`) capped at `MAX_PANEL_W = 50` columns. Explicit user config (`"40%"` or `"30"`) is respected without the `MAX_PANEL_W` cap. When previewing switches files, the content area is cleared to prevent remnant text from the previous file.
 
 ### 4. Message Bus & Toast Notifications
 
@@ -204,7 +208,7 @@ The old `@error_msg`/`@error_expires` fields have been replaced by a dedicated `
 
 ### 5. Multi-File Action Progress Bar
 
-Bulk copy and delete operations (5+ items) invoke the `ProgressBar` utility:
+Bulk copy, move, and delete operations (`count > 5`, i.e., 6+ items) invoke the `ProgressBar` utility:
 
 - Draws an incremental progress bar: `██████░░░░ 60% Copying (3/5) filename` directly in the prompt area.
 - Executed via block-callbacks inside `FileOperations.paste_files_with_progress` and `delete_files_with_progress` to keep the UI responsive during blocking filesystem operations.
@@ -238,7 +242,7 @@ File details columns (size and date) are kept visible even when a line is select
 ## File Operations
 
 - **Auto-Advance Navigation**: Toggling marks (`space`) automatically moves the cursor down to the next file, enabling fluid multi-file selections.
-- **Bulk Actions with Progress Bar**: Pasting (`p`) or deleting (`d`) 5+ files triggers the interactive `ProgressBar` to show incremental execution metrics.
+- **Bulk Actions with Progress Bar**: Pasting (`p`) or deleting (`d`) > 5 items (6+) triggers the interactive `ProgressBar` to show incremental execution metrics.
 
 - **Bulk Rename**: Mark files → `b` → edit in `$EDITOR`.
 - **Rename Abort Safety**: Safe Escape key cancellation during renames terminates the workflow cleanly without applying unintended edits.
@@ -257,7 +261,7 @@ File details columns (size and date) are kept visible even when a line is select
 - **Lazy Content Search**: Live search queries only update fuzzy file list scanning. Expensive content queries (triggered via `!`) are deferred until the user presses **Enter**, preventing TUI lag and freezes while typing.
 - **Recursive Tree Search Performance Guards**: Recursive tree search (`>` prefix) limits folder recursion to a depth of 5 and caps maximum results at 200 items. In addition, typing matches are not updated live; the search is deferred until the user presses **Enter** to prevent event loop blocking.
 - **Fuzzy Search Scoring**: `SearchEngine.fuzzy_score` uses consecutive matching bonus (`score += consecutive * 5`) and a substring inclusion bonus (`+50`) at the end, ensuring that exact substring matches outrank distant fuzzy matches.
-- **Sort Key Caching**: `DirectoryManager` sorts use `@stat_cache` lookups for size and date modes instead of re-computing `File.info` per comparison. `PreviewPanel` caches directory entries and invalidates on path change.
+- **Sort Key & Preview Caching**: `DirectoryManager` sorts use `@stat_cache` lookups for size and date modes instead of re-computing `File.info` per comparison. `PreviewPanel` caches directory entries (invalidated on path change) and uses a `MAX_CACHED_FILES = 16` LRU cache for text file lines. `UIRenderer` caches formatted columns (`@format_cache`) and folder/file counts (`@count_cache`) per directory.
 - **Hot-path string building**: `draw_status`, `draw_topbar`, `draw_help_overlay` use `String.build` instead of `parts = [] + join`.
 - **Per-char rendering**: `draw_fuzzy_name` and `colorize_git_status` use `String.build { |s| s << char }` instead of `char.to_s`.
 - **Anti-patterns avoided**:
@@ -316,7 +320,7 @@ Crystal 1.20 deprecates `File.executable?`. **Fix**: `File::Info.executable?(pat
 
 ### Build Order Matters
 
-`make build` → new binary replaces `bin/fff` atomically. Always rebuild (`make clean` + `make build`) after renaming `property` declarations that affect layout, since incremental builds may not link correctly after struct field order changes.
+`make build` → new binary replaces `bin/fff-cr` atomically. Always rebuild (`make clean` + `make build`) after renaming `property` declarations that affect layout, since incremental builds may not link correctly after struct field order changes.
 
 ### Search Mode Navigation — Mode-Specific Key Routing
 
